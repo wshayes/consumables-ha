@@ -14,8 +14,10 @@ import aiohttp
 
 from .const import (
     PATH_ADJUST,
+    PATH_ANSWER,
     PATH_DISH_ADD,
     PATH_DISH_EAT,
+    PATH_DISH_MOVE,
     PATH_DISHES,
     PATH_ANSWER_LOCATION,
     PATH_INTERPRET,
@@ -25,6 +27,8 @@ from .const import (
     PATH_SHOPPING,
     PATH_SHOPPING_ADD,
     PATH_SHOPPING_CHECK,
+    PATH_SHOPPING_REMOVE,
+    PATH_UNDO,
     REQUEST_TIMEOUT,
 )
 
@@ -92,11 +96,24 @@ class ConsumablesClient:
             raise CannotConnect(str(err)) from err
 
     async def adjust(
-        self, name: str, *, delta: int | None = None, state: str | None = None, source: str = "ha"
+        self,
+        name: str,
+        *,
+        delta: int | None = None,
+        count: int | None = None,
+        state: str | None = None,
+        new_item: bool = False,
+        source: str = "ha",
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"name": name, "source": source, "reason": "voice"}
         if delta is not None:
             payload["delta"] = delta
+            if delta > 0:
+                # Stocking up: the server asks about a loose match instead of taking it.
+                payload["confirm_purchase"] = True
+                payload["new_item"] = new_item
+        if count is not None:
+            payload["count"] = count
         if state is not None:
             payload["state"] = state
         return await self._request("POST", PATH_ADJUST, json=payload)
@@ -104,6 +121,13 @@ class ConsumablesClient:
     async def answer_location(self, location: str, *, source: str = "ha") -> dict[str, Any]:
         """Where a newly added item lives — the second half of a two-turn add."""
         return await self._request("POST", PATH_ANSWER_LOCATION, json={"location": location, "source": source})
+
+    async def answer(self, answer: str, *, source: str = "ha") -> dict[str, Any]:
+        """Which one, after the server asked "did you mean X or Y?"."""
+        return await self._request("POST", PATH_ANSWER, json={"answer": answer, "source": source})
+
+    async def undo(self, *, source: str = "ha") -> dict[str, Any]:
+        return await self._request("POST", PATH_UNDO, json={"source": source})
 
     async def dish_add(
         self, name: str, *, kind: str = "leftovers", portions: int = 1, location: str = "", source: str = "ha"
@@ -123,11 +147,19 @@ class ConsumablesClient:
             payload["kind"] = kind
         return await self._request("POST", PATH_DISH_EAT, json=payload)
 
+    async def dish_move(
+        self, name: str, location: str, *, portions: int | None = None, source: str = "ha"
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"name": name, "location": location, "source": source}
+        if portions is not None:
+            payload["portions"] = portions
+        return await self._request("POST", PATH_DISH_MOVE, json=payload)
+
     async def dish_list(self, *, kind: str = "leftovers", scope: str = "all") -> dict[str, Any]:
         return await self._request("GET", PATH_DISHES, params={"kind": kind, "scope": scope})
 
-    async def query(self, name: str) -> dict[str, Any]:
-        return await self._request("GET", PATH_QUERY, params={"name": name})
+    async def query(self, name: str, *, source: str = "ha") -> dict[str, Any]:
+        return await self._request("GET", PATH_QUERY, params={"name": name, "source": source})
 
     async def low_stock(self) -> dict[str, Any]:
         return await self._request("GET", PATH_LOW)
@@ -143,6 +175,9 @@ class ConsumablesClient:
 
     async def shopping_check(self, name: str, *, source: str = "ha") -> dict[str, Any]:
         return await self._request("POST", PATH_SHOPPING_CHECK, json={"name": name, "source": source})
+
+    async def shopping_remove(self, name: str, *, source: str = "ha") -> dict[str, Any]:
+        return await self._request("POST", PATH_SHOPPING_REMOVE, json={"name": name, "source": source})
 
     async def interpret(self, text: str, device_id: str = "ha") -> dict[str, Any]:
         """Ask the server to work out an utterance the local templates didn't match."""

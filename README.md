@@ -7,6 +7,12 @@ Keep your household inventory up to date by talking to a Home Assistant Voice de
 > "Add milk." — goes on the shopping list
 > "Add two milk." — you have them: adds stock
 > "What are we running low on?"
+> "There are actually five eggs."
+> "Take milk off the shopping list."
+> "Move the chili to the freezer."
+> "Undo that."
+
+When it asks "Did you mean almond milk or oat milk?", just answer: "the oat one".
 
 ## Install
 

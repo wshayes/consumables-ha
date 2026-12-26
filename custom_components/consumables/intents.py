@@ -20,18 +20,23 @@ from homeassistant.helpers import config_validation as cv, intent
 from .const import (
     DOMAIN,
     INTENT_ADD,
+    INTENT_ANSWER_CHOICE,
+    INTENT_ANSWER_LOCATION,
     INTENT_DISH_ADD,
     INTENT_DISH_EAT,
     INTENT_DISH_LIST,
-    INTENT_ANSWER_LOCATION,
+    INTENT_DISH_MOVE,
     INTENT_LIST_LOW,
     INTENT_QUERY,
     INTENT_REMOVE,
+    INTENT_SET_COUNT,
     INTENT_SET_STATE,
     INTENT_HASS_SHOP_ADD,
     INTENT_SHOP_ADD,
     INTENT_SHOP_CHECK,
     INTENT_SHOP_LIST,
+    INTENT_SHOP_REMOVE,
+    INTENT_UNDO,
     INTENT_WHERE,
 )
 
@@ -67,6 +72,8 @@ def _describe_failure(body: dict, spoken_name: str) -> str | None:
         if candidates:
             return f"Did you mean {' or '.join(candidates)}?"
         return "Which one did you mean?"
+    if status == 403 and body.get("speech"):
+        return body["speech"]  # the account has switched this part off, and says so
     if status == 404:
         # The server composes this one. An add for something never stocked comes back
         # 404 carrying a question ("Where does it live?") rather than a refusal, and
@@ -81,6 +88,7 @@ class _AddRemoveHandler(intent.IntentHandler):
     slot_schema = {
         vol.Required("item"): cv.string,
         vol.Optional("delta"): vol.Coerce(int),
+        vol.Optional("new_item"): cv.boolean,
     }
 
     def __init__(self, intent_type: str, sign: int) -> None:
@@ -93,10 +101,13 @@ class _AddRemoveHandler(intent.IntentHandler):
         delta = abs(int(slots.get("delta", {}).get("value", 1) or 1)) * self._sign
 
         client = _client_for(intent_obj.hass)
-        body = await client.adjust(name, delta=delta, source=_device_of(intent_obj))
+        new_item = bool(slots.get("new_item", {}).get("value"))
+        body = await client.adjust(name, delta=delta, new_item=new_item, source=_device_of(intent_obj))
 
         if (problem := _describe_failure(body, name)) is not None:
             return _speak(intent_obj, problem)
+        if body.get("speech"):  # "milk and eggs" was two things, and the server says both
+            return _speak(intent_obj, body["speech"])
 
         item = body["item"]
         verb = "Added" if self._sign > 0 else "Removed"
@@ -120,7 +131,27 @@ class _SetStateHandler(intent.IntentHandler):
 
         if (problem := _describe_failure(body, name)) is not None:
             return _speak(intent_obj, problem)
+        if body.get("speech"):
+            return _speak(intent_obj, body["speech"])
         return _speak(intent_obj, f"Marked {body['item']['name']} as {state.replace('_', ' ')}.")
+
+
+class _SetCountHandler(intent.IntentHandler):
+    """The one write that overwrites: "there are actually five eggs"."""
+
+    intent_type = INTENT_SET_COUNT
+    slot_schema = {vol.Required("item"): cv.string, vol.Required("count"): vol.Coerce(int)}
+
+    async def async_handle(self, intent_obj: intent.Intent) -> intent.IntentResponse:
+        slots = self.async_validate_slots(intent_obj.slots)
+        name = slots["item"]["value"]
+        body = await _client_for(intent_obj.hass).adjust(
+            name, count=slots["count"]["value"], source=_device_of(intent_obj)
+        )
+        if (problem := _describe_failure(body, name)) is not None:
+            return _speak(intent_obj, problem)
+        item = body["item"]
+        return _speak(intent_obj, f"Set {item['name']} to {item['display_quantity']}.")
 
 
 class _QueryHandler(intent.IntentHandler):
@@ -131,7 +162,7 @@ class _QueryHandler(intent.IntentHandler):
         slots = self.async_validate_slots(intent_obj.slots)
         name = slots["item"]["value"]
 
-        body = await _client_for(intent_obj.hass).query(name)
+        body = await _client_for(intent_obj.hass).query(name, source=_device_of(intent_obj))
         if (problem := _describe_failure(body, name)) is not None:
             return _speak(intent_obj, problem)
 
@@ -156,7 +187,7 @@ class _WhereHandler(intent.IntentHandler):
         slots = self.async_validate_slots(intent_obj.slots)
         name = slots["item"]["value"]
 
-        body = await _client_for(intent_obj.hass).query(name)
+        body = await _client_for(intent_obj.hass).query(name, source=_device_of(intent_obj))
         if (problem := _describe_failure(body, name)) is not None:
             return _speak(intent_obj, problem)
 
@@ -177,6 +208,8 @@ class _ListLowHandler(intent.IntentHandler):
 
     async def async_handle(self, intent_obj: intent.Intent) -> intent.IntentResponse:
         body = await _client_for(intent_obj.hass).low_stock()
+        if body.get("speech") and body.get("status") == 403:
+            return _speak(intent_obj, body["speech"])
         if body.get("status") != 200:
             return _speak(intent_obj, "Sorry, I couldn't reach the inventory.")
 
@@ -218,7 +251,12 @@ class _ShoppingAddHandler(intent.IntentHandler):
             name, qty=int(qty) if qty else None, source=_device_of(intent_obj)
         )
         if body.get("status") not in (200, 201):
-            return _speak(intent_obj, "Sorry, I couldn't add that to the list.")
+            asked = body.get("status") in (403, 409)
+            return _speak(
+                intent_obj, _describe_failure(body, name) if asked else "Sorry, I couldn't add that to the list."
+            )
+        if body.get("speech"):
+            return _speak(intent_obj, body["speech"])
 
         line = body.get("line") or {}
         return _speak(intent_obj, f"Added {line.get('name', name)} to the shopping list.")
@@ -252,6 +290,8 @@ class _ShoppingListHandler(intent.IntentHandler):
 
     async def async_handle(self, intent_obj: intent.Intent) -> intent.IntentResponse:
         body = await _client_for(intent_obj.hass).shopping_list()
+        if body.get("speech") and body.get("status") == 403:
+            return _speak(intent_obj, body["speech"])
         if body.get("status") != 200:
             return _speak(intent_obj, "Sorry, I couldn't reach the shopping list.")
 
@@ -273,6 +313,52 @@ class _ShoppingCheckHandler(intent.IntentHandler):
         if (problem := _describe_failure(body, name)) is not None:
             return _speak(intent_obj, problem)
         return _speak(intent_obj, f"Checked off {body.get('line', {}).get('name', name)}.")
+
+
+class _ShoppingRemoveHandler(intent.IntentHandler):
+    """Off the list without buying it, which checking off would do."""
+
+    intent_type = INTENT_SHOP_REMOVE
+    slot_schema = {vol.Required("item"): cv.string}
+
+    async def async_handle(self, intent_obj: intent.Intent) -> intent.IntentResponse:
+        slots = self.async_validate_slots(intent_obj.slots)
+        name = slots["item"]["value"]
+
+        body = await _client_for(intent_obj.hass).shopping_remove(name, source=_device_of(intent_obj))
+        if body.get("status") == 404:
+            return _speak(intent_obj, f"I couldn't find {name} on the shopping list.")
+        if (problem := _describe_failure(body, name)) is not None:
+            return _speak(intent_obj, problem)
+        return _speak(intent_obj, f"Took {body['line']['name']} off the shopping list.")
+
+
+class _AnswerChoiceHandler(intent.IntentHandler):
+    """"The oat one", after "did you mean almond milk or oat milk?".
+
+    The server kept the command that was waiting and finishes it, so all this carries is
+    what was said. With nothing open it says so.
+    """
+
+    intent_type = INTENT_ANSWER_CHOICE
+    slot_schema = {vol.Optional("choice"): cv.string, vol.Optional("item"): cv.string}
+
+    async def async_handle(self, intent_obj: intent.Intent) -> intent.IntentResponse:
+        slots = self.async_validate_slots(intent_obj.slots)
+        said = (slots.get("choice") or slots.get("item") or {}).get("value", "")
+        body = await _client_for(intent_obj.hass).answer(said, source=_device_of(intent_obj))
+        return _speak(intent_obj, body.get("speech") or "Sorry, I didn't catch which one.")
+
+
+class _UndoHandler(intent.IntentHandler):
+    """Takes back the last thing this speaker did, not the one in the next room."""
+
+    intent_type = INTENT_UNDO
+    slot_schema: dict = {}
+
+    async def async_handle(self, intent_obj: intent.Intent) -> intent.IntentResponse:
+        body = await _client_for(intent_obj.hass).undo(source=_device_of(intent_obj))
+        return _speak(intent_obj, body.get("speech") or "I couldn't undo that.")
 
 
 class _DishAddHandler(intent.IntentHandler):
@@ -345,6 +431,28 @@ class _DishEatHandler(intent.IntentHandler):
         return _speak(intent_obj, f"That was the last of the {body.get('name', name)}.")
 
 
+class _DishMoveHandler(intent.IntentHandler):
+    """Fridge to freezer. Without a number the whole dish goes."""
+
+    intent_type = INTENT_DISH_MOVE
+    slot_schema = {
+        vol.Required("item"): cv.string,
+        vol.Required("location"): cv.string,
+        vol.Optional("delta"): vol.Coerce(int),
+    }
+
+    async def async_handle(self, intent_obj: intent.Intent) -> intent.IntentResponse:
+        slots = self.async_validate_slots(intent_obj.slots)
+        name = slots["item"]["value"]
+        body = await _client_for(intent_obj.hass).dish_move(
+            name,
+            slots["location"]["value"],
+            portions=slots.get("delta", {}).get("value"),
+            source=_device_of(intent_obj),
+        )
+        return _speak(intent_obj, body.get("speech") or f"I couldn't move {name}.")
+
+
 class _DishListHandler(intent.IntentHandler):
     """What is put away. The sentence is composed server-side and read out verbatim,
     so the page, the phone and this speaker cannot phrase it differently."""
@@ -369,6 +477,7 @@ async def async_register_intents(hass: HomeAssistant) -> None:
         _AddRemoveHandler(INTENT_ADD, 1),
         _AddRemoveHandler(INTENT_REMOVE, -1),
         _SetStateHandler(),
+        _SetCountHandler(),
         _QueryHandler(),
         _WhereHandler(),
         _ListLowHandler(),
@@ -377,8 +486,12 @@ async def async_register_intents(hass: HomeAssistant) -> None:
         _AnswerLocationHandler(),
         _ShoppingListHandler(),
         _ShoppingCheckHandler(),
+        _ShoppingRemoveHandler(),
+        _AnswerChoiceHandler(),
+        _UndoHandler(),
         _DishAddHandler(),
         _DishEatHandler(),
+        _DishMoveHandler(),
         _DishListHandler(),
     ):
         intent.async_register(hass, handler)

@@ -1,10 +1,8 @@
 # Consumables sentence templates for Home Assistant's built-in intent matcher.
 #
 # Installed automatically into <config>/custom_sentences/en/ when the integration
-# sets up. Do not edit here — this is a copy of ha/custom_sentences/en/consumables.yaml
-# in the Consumables server repo, minus the Heat2Eat intents, which are omitted
-# because intents.py registers no handlers for them. Add the handlers first, then
-# the sentences; a matched intent with no handler is an error spoken at the user.
+# sets up. Do not edit here: this is a copy of ha/custom_sentences/en/consumables.yaml
+# in the Consumables server repo, and every intent in it needs a handler in intents.py.
 #
 # These handle the formulaic bulk of voice traffic with no LLM in the loop: matching
 # happens on the HA host, offline, in about a millisecond, and costs nothing. Only
@@ -23,28 +21,65 @@
 #     off under Settings -> Voice assistants -> Expose (the HACS README walks
 #     through it). With it off, bare "add X" is ours and goes on the shopping list,
 #     which is the behaviour people already have muscle memory for; "add X to the
-#     pantry" still means the inventory.
+#     pantry" still means the inventory, and so does a counted "add 2 X" — a number
+#     is how many you have in your hands, not a request to buy (#18).
 #
 #   * hassil syntax: (a|b) is a required choice, [x] is optional. `(x )?` is NOT
 #     optional-group syntax — it silently fails to match. Contractions must be
 #     whole-token alternatives too: `what ('s|is)` needs a literal space in the
 #     utterance, so write `(what's|what is)`. Both mistakes fail silently — run
-#     `apps/inventory/tests/test_sentences.py` in the server repo after editing.
+#     `apps/inventory/tests/test_sentences.py` after editing this file.
 
 language: "en"
 
 lists:
   # Free text — the server resolves it against Item.name and Item.aliases.
+  #
   # NOT called `name`: Home Assistant reserves that slot for its own list of
-  # exposed entity names and silently overrides a wildcard declared here, so
-  # every `{name}` sentence stopped matching groceries and answered "I am not
-  # aware of any device called eggs". `item` is what HA's own list intents use.
+  # exposed entity names and overrides a wildcard declared here, so every
+  # `{name}` sentence silently stopped matching groceries and answered "I am not
+  # aware of any device called eggs". Any slot HA also uses is unsafe; `item` is
+  # what HA's own list intents call this one.
   item:
     wildcard: true
   delta:
     range:
       from: 1
       to: 99
+  # The absolute value a correction sets, so it starts at 0 ("reset the eggs to
+  # zero") where delta starts at 1, and runs past 100 because a percent item may
+  # hold more than one container's worth.
+  count:
+    range:
+      from: 0
+      to: 999
+  # Answers to "did you mean X or Y?". The candidates themselves are free text and come
+  # in through `item` ("the oat one"); these are the answers that name none of them.
+  choice:
+    values:
+      - "yes"
+      - "yeah"
+      - "yep"
+      - "no"
+      - "neither"
+      - "neither one"
+      - "none of them"
+      - "the first one"
+      - "the second one"
+      - "the third one"
+      - "the last one"
+      - "it's new"
+      - "it's a new item"
+      - "a new item"
+  # Captured so "put the chili in the freezer" records where it went. Matched
+  # server-side against the household's own Location rows, so a household that
+  # calls it "pantry freezer" still resolves from the spoken "freezer".
+  location:
+    values:
+      - "fridge"
+      - "refrigerator"
+      - "freezer"
+      - "deep freeze"
 
   # Where a household keeps things, for answering "where does it live?" after
   # adding something new. Deliberately NOT the `location` list above: <cold_slot>
@@ -66,16 +101,6 @@ lists:
       - "cupboard"
       - "cabinet"
 
-  # Captured so "put the chili in the freezer" records where it went. Matched
-  # server-side against the household's own Location rows, so a household that
-  # calls it "pantry freezer" still resolves from the spoken "freezer".
-  location:
-    values:
-      - "fridge"
-      - "refrigerator"
-      - "freezer"
-      - "deep freeze"
-
 expansion_rules:
   # Where a household keeps consumables. Several spellings keep the disambiguator
   # from feeling like a magic word.
@@ -88,22 +113,40 @@ expansion_rules:
   # is why that one is now folded in here.
   det: >-
     [(a|an|one|another|some|more|the) ][(last|rest) ][of ][(the|our) ][(bag|bags|bar|bars|block|blocks|bottle|bottles|box|boxes|can|cans|carton|cartons|case|cases|container|containers|crate|crates|cup|cups|jar|jars|jug|jugs|loaf|loaves|pack|packs|packet|packets|pot|pots|punnet|punnets|roll|rolls|sachet|sachets|sack|sacks|stick|sticks|tin|tins|tray|trays|tub|tubs|tube|tubes) of ][(the|our) ]
-  shopping_list: "[(the|our) ](shopping|grocery) list"
-
+  shopping_list: "[(the|our|my) ][(shopping|grocery) ]list"
+  # "reset the number of eggs to 12". Purely a preamble — the noun it counts is
+  # already the item, so nothing here is captured.
+  how_many: "[(the|a) ][(number|count|quantity|amount|level) of ]"
+  # Cold storage is what makes these sentences unambiguous against
+  # AddConsumable's "(add|put) {item} in the pantry". The `cold` rule is the
+  # uncaptured form, used where the phrasing has nowhere to put a slot; the
+  # `{location}` list above is the captured one.
   cold_slot: "[(the|our) ]{location}"
+  # One word for a portion, said five ways.
   portions: "(portion|portions|serving|servings|container|containers)"
+  # What a household calls food made ahead. "Meal prep" is the phrase; the rest
+  # are what people actually say to a speaker.
   mealprep: "(meal prep|mealprep|meal-prep|meal preps|prepped meals|freezer meals)"
+  # The other list, said the several ways people say it. Its counterpart above
+  # already existed; this one was only ever needed once "the oldest leftover"
+  # became a question you could ask.
   leftovers: "(leftover|leftovers|dish|dishes|meal|meals)"
 
 intents:
   AddConsumable:
     data:
       # With an explicit count: "add 3 paper towels to the pantry"
+      # Cold storage is listed here as well as under AddDish. A leading count
+      # is what separates stocking from leftovers: "add 12 eggs to the fridge" is
+      # groceries, while "put the chili in the fridge" is a cooked dish. Without
+      # this rule the AddDish sentence took every counted phrasing and the number
+      # vanished into the wildcard, arriving as item="12 eggs", portions=1.
       - sentences:
           - "(add|put) {delta} <det>{item} (to|in|into) <store>"
+          - "(add|put) {delta} <det>{item} (to|in|into) <cold_slot>"
           - "[(I|we) ][just ](bought|picked up|got|have) {delta} <det>{item}"
-          # Counted and unanchored: "add 1 floss" is stock. Only the uncounted
-          # "add floss" is still the shopping list's.
+          # Counted and unanchored: "add 1 floss" is stock. It was the shopping
+          # list's until #18; only the uncounted "add floss" still is.
           - "(add|put) {delta} <det>{item}"
       # Without one — assume a single unit.
       - sentences:
@@ -112,6 +155,11 @@ intents:
           - "(restock|refill|replenish) <det>{item}"
         slots:
           delta: 1
+
+      - sentences:
+          - "stock {delta} {item} as a new item"
+        slots:
+          new_item: true
 
   RemoveConsumable:
     data:
@@ -151,6 +199,22 @@ intents:
         slots:
           state: "in_stock"
 
+  # Correcting a count that drifted — somebody used three eggs without telling
+  # anyone. This overwrites rather than adds, so every phrasing has to be one no
+  # AddConsumable rule can also claim: "we have 3 eggs" is already AddConsumable's
+  # "(bought|picked up|got|have) {delta} {item}", and a phrasing two intents match
+  # is a coin flip at runtime. "actually" and "to {count}" are what anchor these.
+  SetConsumableCount:
+    data:
+      - sentences:
+          - "(set|reset|change|correct|update|fix) <how_many><det>{item} to {count}[ percent]"
+          - "(set|reset|change|correct|update|make) <how_many><det>{item} {count}[ percent]"
+          - "(set|reset|change|correct|update) <det>{item} (count|level|quantity|amount) to {count}"
+          - "(we|I) (actually have|counted|just counted) {count} <det>{item}"
+          - "(there are|there's|there is) actually {count} <det>{item}"
+          - "<det>{item} (is|are) actually [at ]{count}[ percent]"
+          - "(there are|there's|there is) {count} <det>{item} left"
+
   QueryConsumable:
     data:
       - sentences:
@@ -182,60 +246,6 @@ intents:
           - "(what's|what is) [(on|in) ]<store> (running low|low)"
           - "(anything|what) [do ](we|I) need (to buy|from the (shop|shops|store))"
 
-  ListShopping:
-    data:
-      - sentences:
-          - "(what's|what is) [(on|in) ]<shopping_list>"
-
-  CheckOffShopping:
-    data:
-      - sentences:
-          # "bought/picked up {item}" is already AddConsumable's — these phrasings are
-          # deliberately different so the two intents can't collide.
-          - "check off {item}"
-          - "(cross|tick) {item} off <shopping_list>"
-          - "mark {item} as bought"
-
-  # Bare "(add|put) {item}" has no trailing anchor, so on its own it matches "put the
-  # lasagne in the fridge" with item="lasagne in the fridge". What saves it is the
-  # matcher, not the ordering: HA's default agent calls hassil's recognize_best
-  # (see homeassistant/components/conversation/default_agent.py), which prefers the
-  # sentence matching the most literal text and so picks the anchored phrasing every
-  # time. Plain recognize() gets these wrong, which is why the test uses the same
-  # call HA makes. Declared last anyway — it costs nothing and keeps the greedy rule
-  # out of the way of any matcher that does walk in order.
-  AddToShoppingList:
-    data:
-      # With an explicit count: "put 3 milk on the shopping list", "we need 2 milk"
-      - sentences:
-          # The anchored form must carry {delta}, or "add 2 quinoa to the shopping
-          # list" matches the uncounted one and the number lands inside {item}.
-          - "(add|put) {delta} <det>{item} (on|to) <shopping_list>"
-          - "(we|I) need {delta} <det>{item} (on|to) <shopping_list>"
-          - "(we|I) need {delta} <det>{item}"
-      # Without one — assume a single unit.
-      - sentences:
-          - "put <det>{item} on <shopping_list>"
-          - "add <det>{item} to <shopping_list>"
-          # Bare "add milk" — ours only because HA's list entity is unexposed. The
-          # anchored phrasings sit above it so they win inside this intent too.
-          - "(add|put) <det>{item}"
-          - "(we|I) need <det>{item}"
-        slots:
-          delta: 1
-
-  # Answering the question a new item asks. Anchored on a storage word so it cannot
-  # swallow an ordinary sentence, and the server ignores it unless a question is
-  # genuinely open — "the fridge" said out of nowhere is answered "I wasn't asking
-  # anything" rather than filing something. Declared last for the same reason
-  # AddToShoppingList is: its bare form has no trailing anchor.
-  AnswerLocation:
-    data:
-      - sentences:
-          - "[it ](goes|lives|belongs) [in ][(the|our) ]{storage}"
-          - "(in|on|under|inside) [(the|our) ]{storage}"
-          - "[(the|our) ]{storage}"
-
   # Dishes — leftovers and meal prep. Every phrasing here is one no consumables
   # intent can also claim — "we got some chili left over" would match
   # AddConsumable's "we got some {item}" with name="chili left over", so it is
@@ -253,12 +263,12 @@ intents:
       - sentences:
           - "(put|add|save) {delta} <portions> of {item} (in|into|to) <cold_slot> (as|for) <mealprep>"
           - "(put|add|save) {delta} <portions> (in|into|to) <cold_slot> of {item} (as|for) <mealprep>"
-          - "(put|add|save) {delta} <portions> of {item} (as|for) <mealprep>"
+          - "(put|add|save) [away ]{delta} <portions> of {item} [away ](as|for) <mealprep>"
         slots:
           kind: "mealprep"
       - sentences:
           - "(put|add|save) <det>{item} (in|into|to) <cold_slot> (as|for) <mealprep>"
-          - "(put|add|save) <det>{item} (as|for) <mealprep>"
+          - "(put|add|save) [away ]<det>{item} [away ](as|for) <mealprep>"
         slots:
           kind: "mealprep"
           delta: 1
@@ -266,18 +276,46 @@ intents:
       - sentences:
           - "(put|add|save) {delta} <portions> of {item} (in|into|to) <cold_slot>"
           - "(put|add|save) {delta} <portions> (in|into|to) <cold_slot> of {item}"
-          - "(we|I) (made|cooked) {delta} <portions> of {item}"
+          - "(we|I) [just ](made|cooked) {delta} <portions> of {item}"
+          # Named as leftovers, the way meal prep is named (#22). "put away" is
+          # how people say it, and before this the bare shopping rule took the
+          # whole sentence as item="away 5 portions of ... as leftovers".
+          - "(put|add|save) [away ]{delta} <portions> of {item} [away ](as|for|to|in|into) [the ](leftover|leftovers)"
         slots:
           kind: "leftovers"
       # Without one — assume a single portion.
       - sentences:
           - "(put|add|save) <det>{item} (in|into|to) <cold_slot>"
+          - "(put|add|save) [away ]<det>{item} [away ](as|for|to|in|into) [the ](leftover|leftovers)"
+          # "we made chili" (#23). Safe as an unanchored rule because nothing
+          # else here starts with made/cooked; the counted rule above matches
+          # more literal text, so "we made 4 portions of soup" keeps its count.
+          - "(we|I) [just ](made|cooked) <det>{item}"
           - "(put|save) <det>leftover {item} away"
           - "(there's|there is) [some ]{item} left over"
           - "(we|I) (have|made) [some ]{item} left over"
         slots:
           kind: "leftovers"
           delta: 1
+
+  # "Freeze the rest" moves the dish that is already put away; "put the chili in the
+  # freezer" above puts a new one there. The verb is the difference.
+  MoveDish:
+    data:
+      - sentences:
+          - "(move|transfer) {delta} <portions> of <det>{item} (to|into) <cold_slot>"
+          - "(move|transfer) <det>{item} (to|into) <cold_slot>"
+          - "(move|transfer) <det>{item} (from|out of) [(the|our) ](fridge|refrigerator|freezer|deep freeze) (to|into) <cold_slot>"
+      - sentences:
+          - "freeze {delta} <portions> of <det>{item}"
+          - "freeze <det>{item}"
+        slots:
+          location: "freezer"
+      - sentences:
+          - "(defrost|thaw) {delta} <portions> of <det>{item}"
+          - "(defrost|thaw) <det>{item}"
+        slots:
+          location: "fridge"
 
   # Eating usually takes no kind: someone taking a serving out says what it is,
   # not which list it is on, and the server then checks leftovers before meal prep
@@ -374,3 +412,95 @@ intents:
           - "how old (is|are) the leftovers"
         slots:
           kind: "leftovers"
+
+  ListShopping:
+    data:
+      - sentences:
+          - "(what's|what is) [(on|in) ]<shopping_list>"
+          - "(what's|what is) on the list"
+
+  CheckOffShopping:
+    data:
+      - sentences:
+          # "bought/picked up {item}" is already AddConsumable's — these phrasings are
+          # deliberately different so the two intents can't collide.
+          - "check off {item}"
+          - "(cross|tick) {item} off <shopping_list>"
+          - "mark {item} as bought"
+
+  # Not bought, just not wanted. "Cross off" and "tick off" above mean it is in the
+  # trolley, so the verbs here are the ones that only ever mean taking it away.
+  RemoveFromShoppingList:
+    data:
+      - sentences:
+          - "(take|remove|delete|drop) <det>{item} (off|off of|from) <shopping_list>"
+          - "(we|I) (don't|do not) need [any [more ]]<det>{item}"
+          - "(we|I) (don't|do not) need [any [more ]]<det>{item} (anymore|any more|after all)"
+
+  # Bare "(add|put) {item}" has no trailing anchor, so on its own it matches "put the
+  # lasagne in the fridge" with item="lasagne in the fridge". What saves it is the
+  # matcher, not the ordering: HA's default agent calls hassil's recognize_best
+  # (see homeassistant/components/conversation/default_agent.py), which prefers the
+  # sentence matching the most literal text and so picks the anchored phrasing every
+  # time. Plain recognize() gets these wrong, which is why the test uses the same
+  # call HA makes. Declared last anyway — it costs nothing and keeps the greedy rule
+  # out of the way of any matcher that does walk in order.
+  AddToShoppingList:
+    data:
+      # With an explicit count: "put 3 milk on the shopping list", "we need 2 milk"
+      # The anchored form must carry {delta} too. Without it "add 2 quinoa to the
+      # shopping list" matches the *un*counted anchored sentence instead — that one
+      # matches more literal text, so recognize_best prefers it — and the number is
+      # swallowed by the wildcard, arriving as item="2 quinoa", delta=1.
+      - sentences:
+          - "(add|put) {delta} <det>{item} (on|to) <shopping_list>"
+          - "(we|I) need {delta} <det>{item} (on|to) <shopping_list>"
+          - "(we|I) need {delta} <det>{item}"
+          - "[(we|I) need to ](buy|pick up) {delta} <det>{item}"
+          - "(we|I) need to get {delta} <det>{item}"
+      # "add bananas to the costco list" has no sentence of its own: it needs two
+      # wildcards, and the matcher prefers the reading with one however little it
+      # matched. The bare rule below takes it whole and the server reads the shop off
+      # the end (``services.shop_list``).
+      # Without one — assume a single unit.
+      - sentences:
+          - "put <det>{item} on <shopping_list>"
+          - "add <det>{item} to <shopping_list>"
+          # Bare "add milk" — ours only because HA's list entity is unexposed. The
+          # anchored phrasings sit above it so they win inside this intent too.
+          - "(add|put) <det>{item}"
+          - "(we|I) need <det>{item}"
+          - "[(we|I) need to ](buy|pick up) <det>{item}"
+          - "(we|I) need to get <det>{item}"
+        slots:
+          delta: 1
+
+  # Answering the question a new item asks. Anchored on a storage word so it cannot
+  # swallow an ordinary sentence, and the server ignores it unless a question is
+  # genuinely open — "the fridge" said out of nowhere is answered "I wasn't asking
+  # anything" rather than filing something. Declared last for the same reason
+  # AddToShoppingList is: its bare form has no trailing anchor.
+  AnswerLocation:
+    data:
+      - sentences:
+          - "[it ](goes|lives|belongs) [in ][(the|our) ]{storage}"
+          - "(in|on|under|inside) [(the|our) ]{storage}"
+          - "[(the|our) ]{storage}"
+
+  # Answering "did you mean oat milk or almond milk?". The server ignores it unless that
+  # was just asked.
+  AnswerChoice:
+    data:
+      - sentences:
+          - "{choice}"
+          - "[yes ]the {item} one"
+          - "(I|we) (meant|mean) <det>{item}"
+
+  # Takes back the last thing this speaker did, for five minutes.
+  UndoLast:
+    data:
+      - sentences:
+          - "undo [(that|it|the last one|the last change)]"
+          - "(take|put) that back"
+          - "scratch that"
+          - "that was wrong"
